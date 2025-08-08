@@ -1,10 +1,4 @@
-// https://docs.expo.dev/guides/using-eslint/
-const { defineConfig } = require('eslint/config');
-const expoConfig = require('eslint-config-expo/flat');
+import expo from "@repo/eslint-config/expo";
 
-module.exports = defineConfig([
-  expoConfig,
-  {
-    ignores: ['dist/*'],
-  },
-]);
+/** @type {import("eslint").Linter.Config} */
+export default expo;
