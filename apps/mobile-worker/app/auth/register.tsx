@@ -1,233 +1,256 @@
+import { useEffect, useState } from "react";
+import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { router } from "expo-router";
 import { Button } from "@repo/mobile-ui/components/ui/button";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@repo/mobile-ui/components/ui/card";
 import { Input } from "@repo/mobile-ui/components/ui/input";
 import { Label } from "@repo/mobile-ui/components/ui/label";
 import { Text } from "@repo/mobile-ui/components/ui/text";
-import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
-import React, { useState } from "react";
-import {
-    Alert,
-    KeyboardAvoidingView,
-    Platform,
-    ScrollView,
-    View,
-} from "react-native";
-import { authClient } from "@repo/lib/auth-client";
+import { toast } from "sonner-native";
+import { authClient, signOutWithCleanup } from "../../lib/auth";
+import * as SecureStore from "expo-secure-store";
 
-export default function RegisterScreen() {
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const phoneRegex = /^1[3-9]\d{9}$/;
+
+export default function WorkerRegisterScreen() {
     const [formData, setFormData] = useState({
         name: "",
         email: "",
         phone: "",
         password: "",
         confirmPassword: "",
+        otp: "",
     });
-    const [isLoading, setIsLoading] = useState(false);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [isSendingOtp, setIsSendingOtp] = useState(false);
+    const [countdown, setCountdown] = useState(0);
 
-    const handleInputChange = (field: keyof typeof formData, value: string) => {
+    useEffect(() => {
+        if (countdown <= 0) {
+            return;
+        }
+        const timer = setTimeout(() => setCountdown((prev) => prev - 1), 1000);
+        return () => clearTimeout(timer);
+    }, [countdown]);
+
+    const setField = (field: keyof typeof formData) => (value: string) =>
         setFormData((prev) => ({ ...prev, [field]: value }));
+
+    const handleSendOtp = async () => {
+        if (!formData.email.trim() || !emailRegex.test(formData.email)) {
+            toast.error("请先输入有效的邮箱地址");
+            return;
+        }
+
+        setIsSendingOtp(true);
+        try {
+            const { error } = await authClient.emailOtp.sendVerificationOtp({
+                email: formData.email.trim(),
+                type: "email-verification",
+            });
+
+            if (error) {
+                console.log(error)
+                toast.error(error.message || "验证码发送失败");
+                return;
+            }
+
+            toast.success("验证码已发送，请注意查收");
+            setCountdown(60);
+        } catch (err) {
+            toast.error("网络连接失败，请稍后再试");
+        } finally {
+            setIsSendingOtp(false);
+        }
     };
 
     const validateForm = () => {
         if (!formData.name.trim()) {
-            Alert.alert("错误", "请输入姓名");
+            toast.error("请输入姓名");
             return false;
         }
-        if (!formData.email.trim()) {
-            Alert.alert("错误", "请输入邮箱");
+        if (!formData.email.trim() || !emailRegex.test(formData.email)) {
+            toast.error("请输入正确的邮箱");
             return false;
         }
-        if (!formData.phone.trim()) {
-            Alert.alert("错误", "请输入手机号");
+        if (!formData.phone.trim() || !phoneRegex.test(formData.phone)) {
+            toast.error("请输入 11 位大陆手机号");
+            return false;
+        }
+        if (!formData.otp.trim() || formData.otp.length !== 6) {
+            toast.error("请输入 6 位验证码");
             return false;
         }
         if (formData.password.length < 6) {
-            Alert.alert("错误", "密码至少需要6位字符");
+            toast.error("密码至少 6 位");
             return false;
         }
         if (formData.password !== formData.confirmPassword) {
-            Alert.alert("错误", "两次输入的密码不一致");
-            return false;
-        }
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(formData.email)) {
-            Alert.alert("错误", "请输入有效的邮箱地址");
-            return false;
-        }
-        const phoneRegex = /^1[3-9]\d{9}$/;
-        if (!phoneRegex.test(formData.phone)) {
-            Alert.alert("错误", "请输入有效的手机号");
+            toast.error("两次密码输入不一致");
             return false;
         }
         return true;
     };
 
     const handleRegister = async () => {
-        if (!validateForm()) return;
+        if (!validateForm()) {
+            return;
+        }
 
-        setIsLoading(true);
+        setIsSubmitting(true);
         try {
-            const { data, error } = await authClient.signUp.email({
+            // 确保彻底登出，避免遗留会话干扰注册
+            try {
+                await signOutWithCleanup();
+            } catch {
+                // ignore
+            }
+            await Promise.allSettled([
+                SecureStore.deleteItemAsync("mobile-worker_cookie"),
+                SecureStore.deleteItemAsync("mobile-worker_session_data"),
+                SecureStore.deleteItemAsync("mobile-worker:session"),
+                SecureStore.deleteItemAsync("mobile-worker:refresh_token"),
+                SecureStore.deleteItemAsync("mobile-worker:access_token"),
+            ]);
+
+            const signUpResult = await authClient.signUp.email({
                 email: formData.email.trim(),
                 password: formData.password,
                 name: formData.name.trim(),
+                role: "service_personnel",
             });
 
-            if (error) {
-                Alert.alert("注册失败", error.message || "注册时发生错误");
-            } else {
-                Alert.alert("注册成功", "账户创建成功！请前往登录。", [
-                    {
-                        text: "确定",
-                        onPress: () => router.replace("/auth/login" as any),
-                    },
-                ]);
+            if (signUpResult.error) {
+                toast.error(signUpResult.error.message || "注册失败，请稍后重试");
+                return;
             }
-        } catch (error) {
-            Alert.alert("错误", "网络连接失败，请稍后重试");
+
+            const verifyResult = await authClient.emailOtp.verifyEmail({
+                email: formData.email.trim(),
+                otp: formData.otp.trim(),
+            });
+
+            if (verifyResult.error) {
+                toast.warning("账号创建成功，但邮箱验证失败，请稍后登录继续验证");
+            } else {
+                toast.success("注册成功，邮箱已完成验证");
+            }
+
+            router.replace("/auth/login" as never);
+        } catch (err) {
+            toast.error("网络连接失败，请稍后再试");
         } finally {
-            setIsLoading(false);
+            setIsSubmitting(false);
         }
     };
 
     return (
-        <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-            className="flex-1"
-        >
-            <StatusBar style="auto" />
-            <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
-                <View className="flex-1 justify-center px-6 py-12 bg-background">
-                    {/* Logo/Brand Section */}
-                    <View className="items-center mb-8">
-                        <View className="w-20 h-20 rounded-full bg-primary items-center justify-center mb-4">
-                            <Text className="text-primary-foreground text-2xl font-bold">
-                                H
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} className="flex-1 bg-background">
+            <SafeAreaView className="flex-1">
+                <ScrollView
+                    className="flex-1"
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={{ flexGrow: 1 }}
+                >
+                    <View className="flex-1 px-6 pb-12">
+                        <View className="pt-10 gap-2">
+                            <Text className="text-sm uppercase tracking-[4px] text-primary">Join Team</Text>
+                            <Text className="text-3xl font-semibold text-foreground">申请成为服务人员</Text>
+                            <Text className="text-base text-muted-foreground">
+                                填写基础信息并完成邮箱验证，即可登录工作台接收指派。
                             </Text>
                         </View>
-                        <Text className="text-2xl font-bold text-foreground">叮咚上门</Text>
-                        <Text className="text-sm text-muted-foreground mt-1">
-                            创建账户，开始便民服务之旅
-                        </Text>
-                    </View>
 
-                    {/* Register Form */}
-                    <Card className="w-full max-w-sm mx-auto">
-                        <CardHeader className="space-y-1">
-                            <CardTitle className="text-2xl text-center">注册账户</CardTitle>
-                            <CardDescription className="text-center">
-                                填写以下信息来创建您的账户
-                            </CardDescription>
-                        </CardHeader>
-                        <CardContent className="space-y-4">
-                            <View className="space-y-2">
-                                <Label>姓名</Label>
-                                <Input
-                                    placeholder="输入您的姓名"
-                                    value={formData.name}
-                                    onChangeText={(value) => handleInputChange("name", value)}
-                                    autoComplete="name"
-                                    className="w-full"
-                                />
+                        <View className="mt-8 gap-5">
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">姓名</Label>
+                                <Input placeholder="请填写真实姓名" value={formData.name} onChangeText={setField("name")} />
                             </View>
 
-                            <View className="space-y-2">
-                                <Label>邮箱</Label>
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">邮箱</Label>
                                 <Input
-                                    placeholder="输入您的邮箱"
-                                    value={formData.email}
-                                    onChangeText={(value) => handleInputChange("email", value)}
-                                    keyboardType="email-address"
                                     autoCapitalize="none"
+                                    keyboardType="email-address"
                                     autoComplete="email"
-                                    className="w-full"
+                                    placeholder="name@company.com"
+                                    value={formData.email}
+                                    onChangeText={setField("email")}
                                 />
                             </View>
 
-                            <View className="space-y-2">
-                                <Label>手机号</Label>
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">邮箱验证码</Label>
+                                <View className="flex-row gap-3">
+                                    <Input
+                                        className="flex-1"
+                                        placeholder="6 位数字"
+                                        keyboardType="number-pad"
+                                        maxLength={6}
+                                        value={formData.otp}
+                                        onChangeText={setField("otp")}
+                                    />
+                                    <Button
+                                        variant="outline"
+                                        className="px-4"
+                                        disabled={isSendingOtp || countdown > 0}
+                                        onPress={handleSendOtp}
+                                    >
+                                        <Text className="text-sm">
+                                            {countdown > 0 ? `${countdown}s` : isSendingOtp ? "发送中" : "发送"}
+                                        </Text>
+                                    </Button>
+                                </View>
+                            </View>
+
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">手机号</Label>
                                 <Input
-                                    placeholder="输入您的手机号"
-                                    value={formData.phone}
-                                    onChangeText={(value) => handleInputChange("phone", value)}
                                     keyboardType="phone-pad"
-                                    autoComplete="tel"
-                                    className="w-full"
+                                    placeholder="11 位手机号码"
+                                    maxLength={11}
+                                    value={formData.phone}
+                                    onChangeText={setField("phone")}
                                 />
                             </View>
 
-                            <View className="space-y-2">
-                                <Label>密码</Label>
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">设置密码</Label>
                                 <Input
-                                    placeholder="输入密码（至少6位）"
-                                    value={formData.password}
-                                    onChangeText={(value) => handleInputChange("password", value)}
                                     secureTextEntry
                                     autoComplete="new-password"
-                                    className="w-full"
+                                    placeholder="至少 6 位，区分大小写"
+                                    value={formData.password}
+                                    onChangeText={setField("password")}
                                 />
                             </View>
 
-                            <View className="space-y-2">
-                                <Label>确认密码</Label>
+                            <View className="gap-2">
+                                <Label className="text-xs text-muted-foreground">确认密码</Label>
                                 <Input
+                                    secureTextEntry
+                                    autoComplete="new-password"
                                     placeholder="再次输入密码"
                                     value={formData.confirmPassword}
-                                    onChangeText={(value) =>
-                                        handleInputChange("confirmPassword", value)
-                                    }
-                                    secureTextEntry
-                                    autoComplete="new-password"
-                                    className="w-full"
+                                    onChangeText={setField("confirmPassword")}
                                 />
                             </View>
+                        </View>
 
-                            <Button
-                                className="w-full mt-6"
-                                onPress={handleRegister}
-                                disabled={isLoading}
-                            >
-                                <Text className={isLoading ? "opacity-50" : ""}>
-                                    {isLoading ? "注册中..." : "创建账户"}
+                        <View className="mt-8 gap-4">
+                            <Button disabled={isSubmitting} onPress={handleRegister}>
+                                <Text className={isSubmitting ? "opacity-60" : ""}>
+                                    {isSubmitting ? "提交中..." : "提交申请"}
                                 </Text>
                             </Button>
-
-                            {/* Divider */}
-                            <View className="flex-row items-center my-4">
-                                <View className="flex-1 h-px bg-border" />
-                                <Text className="px-3 text-muted-foreground text-sm">或</Text>
-                                <View className="flex-1 h-px bg-border" />
-                            </View>
-
-                            {/* Login Link */}
-                            <View className="flex-row justify-center items-center space-x-1">
-                                <Text className="text-muted-foreground">已有账户？</Text>
-                                <Button
-                                    variant="link"
-                                    className="p-0"
-                                    onPress={() => router.replace("/auth/login" as any)}
-                                >
-                                    <Text className="text-primary">立即登录</Text>
-                                </Button>
-                            </View>
-                        </CardContent>
-                    </Card>
-
-                    {/* Footer */}
-                    <View className="mt-8 items-center">
-                        <Text className="text-xs text-muted-foreground text-center">
-                            注册即表示您同意我们的服务条款和隐私政策
-                        </Text>
+                            <Button variant="ghost" onPress={() => router.replace("/auth/login" as never)}>
+                                <Text className="text-sm">已有账号？返回登录</Text>
+                            </Button>
+                        </View>
                     </View>
-                </View>
-            </ScrollView>
+                </ScrollView>
+            </SafeAreaView>
         </KeyboardAvoidingView>
     );
 }
