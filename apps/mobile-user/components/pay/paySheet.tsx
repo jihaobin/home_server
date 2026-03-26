@@ -1,34 +1,15 @@
 import { useCreateDesignatedOrder } from "@repo/hooks/api/order";
-import { Button } from "@repo/mobile-ui/components/ui/button";
-import { Icon } from "@repo/mobile-ui/components/ui/icon";
-import { BottomSheetModal } from "@repo/mobile-ui/components/ui/modal/BottomSheetModal";
 import { Text } from "@repo/mobile-ui/components/ui/text";
-import type { CreateDesignatedOrder, PaymentMethod } from "@repo/types";
-import { Image } from "expo-image";
+import type { CreateDesignatedOrder } from "@repo/types";
 import { useRouter } from "expo-router";
-import { icons as lucideIconRegistry } from "lucide-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, View } from "react-native";
 import { toast } from "@repo/mobile-ui/lib/toast";
 import { useOrderPayment } from "@/hooks/useOrderPayment";
-
-const ICON_MAP = lucideIconRegistry;
-
-interface PaymentOption {
-    id: PaymentMethod;
-    name: string;
-    icon: keyof typeof ICON_MAP;
-    iconColor: string;
-}
-
-const paymentOptions: PaymentOption[] = [
-    {
-        id: "alipay",
-        name: "支付宝支付",
-        icon: "Wallet",
-        iconColor: "#1677FF",
-    },
-];
+import {
+    PaymentMethodSheet,
+    type SupportedMobilePaymentMethod,
+} from "./PaymentMethodSheet";
 
 export interface PaySheetProps {
     visible: boolean;
@@ -51,16 +32,58 @@ export function PaySheet({
 }: PaySheetProps) {
     const router = useRouter();
     const [selectedPayment, setSelectedPayment] =
-        useState<PaymentMethod>("alipay");
+        useState<SupportedMobilePaymentMethod>("wechat_pay");
     const [isCreatingOrder, setIsCreatingOrder] = useState(false);
+    const [isLaunchingPayment, setIsLaunchingPayment] = useState(false);
+    const processingRef = useRef(false);
+    const launchOverlayTimeoutRef = useRef<ReturnType<
+        typeof setTimeout
+    > | null>(null);
 
     const { mutateAsync: createOrderAsync } = useCreateDesignatedOrder();
     const { payOrder, isPaying } = useOrderPayment();
 
     const isProcessingPayment = isCreatingOrder || isPaying;
 
+    useEffect(() => {
+        if (visible) {
+            setSelectedPayment("wechat_pay");
+        }
+    }, [visible]);
+
     const waitForModalDismissal = () =>
         new Promise<void>((resolve) => setTimeout(resolve, 250));
+
+    const showLaunchOverlay = () => {
+        if (launchOverlayTimeoutRef.current) {
+            clearTimeout(launchOverlayTimeoutRef.current);
+            launchOverlayTimeoutRef.current = null;
+        }
+
+        setIsLaunchingPayment(true);
+        launchOverlayTimeoutRef.current = setTimeout(() => {
+            setIsLaunchingPayment(false);
+            launchOverlayTimeoutRef.current = null;
+        }, 2500);
+    };
+
+    const hideLaunchOverlay = () => {
+        if (launchOverlayTimeoutRef.current) {
+            clearTimeout(launchOverlayTimeoutRef.current);
+            launchOverlayTimeoutRef.current = null;
+        }
+
+        setIsLaunchingPayment(false);
+    };
+
+    useEffect(() => {
+        return () => {
+            if (launchOverlayTimeoutRef.current) {
+                clearTimeout(launchOverlayTimeoutRef.current);
+                launchOverlayTimeoutRef.current = null;
+            }
+        };
+    }, []);
 
     // 处理支付
     const handlePayment = async () => {
@@ -69,17 +92,15 @@ export function PaySheet({
             return;
         }
 
-        if (isProcessingPayment) {
+        if (isProcessingPayment || processingRef.current) {
             return;
         }
 
+        processingRef.current = true;
+
         try {
             setIsCreatingOrder(true);
-            toast.dismiss();
-            toast.loading("正在创建订单...");
-
             const createdOrderResponse = await createOrderAsync(orderData);
-            toast.dismiss();
 
             const {
                 orderId: createdOrderId,
@@ -88,6 +109,7 @@ export function PaySheet({
             } = createdOrderResponse.data;
             const payableAmount = pricing.totalAmount;
             // 关闭模态框并等待卸载，再跳转到外部支付，避免回调时原生视图仍在绘制
+            showLaunchOverlay();
             onClose();
             await waitForModalDismissal();
             const paymentResult = await payOrder({
@@ -111,15 +133,29 @@ export function PaySheet({
                 return;
             }
 
-            if (paymentResult.clientResultCode === "6001") {
+            if (paymentResult.action === "cancelled") {
                 onPaymentCancelled?.();
-                router.push("/orders");
+                router.push({
+                    pathname: "/(tabs)/orders",
+                    params: {
+                        requestId: String(Date.now()),
+                    },
+                });
                 return;
             }
 
-            if (paymentResult.paymentStatus === "pending") {
+            if (paymentResult.action === "pending") {
                 onPaymentCancelled?.();
-                router.push("/orders");
+                router.push({
+                    pathname: "/(tabs)/orders",
+                    params: {
+                        requestId: String(Date.now()),
+                    },
+                });
+                return;
+            }
+
+            if (paymentResult.action === "external_pending") {
                 return;
             }
 
@@ -137,7 +173,6 @@ export function PaySheet({
                 },
             });
         } catch (error) {
-            toast.dismiss();
             const message =
                 error instanceof Error
                     ? error.message
@@ -145,87 +180,38 @@ export function PaySheet({
             toast.error(message);
         } finally {
             setIsCreatingOrder(false);
+            hideLaunchOverlay();
+            processingRef.current = false;
         }
     };
 
     return (
-        <BottomSheetModal
-            visible={visible}
-            onClose={onClose}
-            initialHeightRatio={0.45}
-        >
-            <ScrollView className="flex-1 px-4">
-                <Text className="mb-4 text-xl font-bold text-foreground">
-                    选择支付方式
-                </Text>
-
-                <View className="flex flex-col gap-3">
-                    {paymentOptions.map((option) => (
-                        <Pressable
-                            key={option.id}
-                            onPress={() => setSelectedPayment(option.id)}
-                            className={`flex-row items-center rounded-xl border-2 p-4 active:bg-muted/50 ${
-                                selectedPayment === option.id
-                                    ? "border-primary bg-primary/5"
-                                    : "border-border bg-card"
-                            }`}
-                        >
-                            <View className="h-12 w-12 items-center justify-center rounded-full">
-                                {option.id === "alipay" ? (
-                                    <Image
-                                        source={require("@/assets/images/alipay-svgrepo-com.png")}
-                                        contentFit="contain"
-                                        style={{ width: 48, height: 48 }}
-                                    />
-                                ) : (
-                                    <Image
-                                        source={require("@/assets/images/wechat-logo-svgrepo-com.png")}
-                                        contentFit="contain"
-                                        style={{ width: 48, height: 48 }}
-                                    />
-                                )}
-                            </View>
-                            <Text className="ml-3 flex-1 text-base font-semibold text-foreground">
-                                {option.name}
-                            </Text>
-                            {selectedPayment === option.id && (
-                                <Icon
-                                    as={ICON_MAP.Check}
-                                    size={24}
-                                    className="text-primary"
-                                />
-                            )}
-                        </Pressable>
-                    ))}
-                </View>
-
-                <Text className="mt-3 text-sm text-muted-foreground">
-                    当前版本仅开放支付宝支付，微信支付将在正式接入后开放。
-                </Text>
-
-                <View className="mt-6 flex-row items-center justify-between border-t border-border pt-4">
-                    <View>
-                        <Text className="text-sm text-muted-foreground">
-                            支付金额
+        <>
+            <PaymentMethodSheet
+                visible={visible}
+                onClose={onClose}
+                totalAmount={totalAmount}
+                selectedPayment={selectedPayment}
+                onSelectPayment={setSelectedPayment}
+                onConfirm={() => {
+                    void handlePayment();
+                }}
+                isProcessingPayment={isProcessingPayment}
+            />
+            {isLaunchingPayment ? (
+                <View
+                    className="absolute inset-0 items-center justify-center"
+                    pointerEvents="auto"
+                    style={{ backgroundColor: "rgba(0, 0, 0, 0.35)" }}
+                >
+                    <View className="items-center rounded-2xl bg-card px-6 py-5">
+                        <ActivityIndicator size="large" />
+                        <Text className="mt-3 text-sm text-foreground">
+                            支付中，请稍候...
                         </Text>
-                        <View className="mt-1 flex-row items-baseline">
-                            <Text className="text-xs text-primary">¥</Text>
-                            <Text className="text-2xl font-bold text-primary">
-                                {totalAmount.toFixed(2)}
-                            </Text>
-                        </View>
                     </View>
-                    <Button
-                        onPress={handlePayment}
-                        disabled={isProcessingPayment}
-                        className="h-12 rounded-full bg-primary px-8"
-                    >
-                        <Text className="text-base font-semibold text-primary-foreground">
-                            {isProcessingPayment ? "处理中..." : "确认支付"}
-                        </Text>
-                    </Button>
                 </View>
-            </ScrollView>
-        </BottomSheetModal>
+            ) : null}
+        </>
     );
 }
