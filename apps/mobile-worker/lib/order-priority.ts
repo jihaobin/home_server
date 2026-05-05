@@ -25,7 +25,7 @@ const GROUP_ORDER: WorkerOrderGroupKey[] = [
 
 const GROUP_TITLE: Record<WorkerOrderGroupKey, string> = {
     pending_acceptance: "待接单",
-    paid: "待服务/待完成确认",
+    paid: "待服务",
     completed: "已完成",
     archived: "其他",
 };
