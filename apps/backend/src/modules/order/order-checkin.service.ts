@@ -33,6 +33,7 @@ export class OrderCheckinService {
     private readonly logger = new Logger(OrderCheckinService.name);
     private readonly ttlMs: number;
     private readonly distanceMeters: number;
+    private readonly geofenceEnabled: boolean;
 
     constructor(
         private readonly orderCheckinRepository: OrderCheckinRepository,
@@ -46,6 +47,10 @@ export class OrderCheckinService {
         this.distanceMeters = this.resolveNumber(
             'ORDER_CHECKIN_DISTANCE_METERS',
             150,
+        );
+        this.geofenceEnabled = this.resolveBoolean(
+            'ORDER_CHECKIN_GEOFENCE_ENABLED',
+            true,
         );
     }
 
@@ -153,18 +158,21 @@ export class OrderCheckinService {
             dto.longitude,
             dto.latitude,
         );
-        const distanceDegrees = this.geoLocationService.metersToDegrees(
-            this.distanceMeters,
-        );
-        await this.orderCheckinRepository.isWithinRange(
-            record.orderId,
-            userPoint,
-            distanceDegrees,
-        );
 
-        // if (!withinRange) {
-        //     throw new BadRequestException('尚未到达服务地点附近');
-        // }
+        if (this.geofenceEnabled) {
+            const distanceDegrees = this.geoLocationService.metersToDegrees(
+                this.distanceMeters,
+            );
+            const withinRange = await this.orderCheckinRepository.isWithinRange(
+                record.orderId,
+                userPoint,
+                distanceDegrees,
+            );
+
+            if (!withinRange) {
+                throw new BadRequestException('尚未到达服务地点附近');
+            }
+        }
 
         const verifiedAt = new Date();
         await this.orderRepository.transaction(async (tx) => {
@@ -219,6 +227,33 @@ export class OrderCheckinService {
         const parsed = Number(raw);
         if (Number.isFinite(parsed) && parsed > 0) {
             return parsed;
+        }
+
+        this.logger.warn(`${key} 配置无效，回退到默认值 ${fallback}`);
+        return fallback;
+    }
+
+    private resolveBoolean(key: string, fallback: boolean): boolean {
+        const raw = this.configService.get<string | boolean | number>(key);
+        if (raw === undefined || raw === null) {
+            return fallback;
+        }
+
+        if (typeof raw === 'boolean') {
+            return raw;
+        }
+
+        const normalized = String(raw).trim().toLowerCase();
+        if (normalized === '') {
+            return fallback;
+        }
+
+        if (normalized === 'false' || normalized === '0') {
+            return false;
+        }
+
+        if (normalized === 'true' || normalized === '1') {
+            return true;
         }
 
         this.logger.warn(`${key} 配置无效，回退到默认值 ${fallback}`);

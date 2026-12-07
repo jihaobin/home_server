@@ -42,22 +42,32 @@ yarn-error.log*
 .cache
 
 .history
-.env.production
+.env.*
+!.env.example
+!.env.*.example
 .idea
 
 **/apps/**/ios
 **/apps/**/android
 
 env/development/**
-!env/development/.env.mobile-user
-!env/development/.env.mobile-worker
+env/production/**
 **/env.development
 todos.md
 
-env/production/**
-!env/production/.env.mobile-user
-!env/production/.env.mobile-worker
-env/production/.env.api
-env/production/.env.common
-env/production/.env.mobile
-apps/backend/.env.production
+# Certificates, private keys, signing keystores & push vendor secrets
+*.pem
+*.crt
+*.key
+*.p12
+*.keystore
+*.jks
+apps/backend/alipay_certificate/
+apps/backend/wechat_certificate/
+apps/mobile-user/credentials.json
+apps/mobile-worker/credentials.json
+apps/mobile-user/credentials/
+apps/mobile-worker/credentials/
+apps/mobile-user/plugins/timpush-configs.json
+apps/mobile-worker/plugins/timpush-configs.json
+apps/mobile-worker/plugins/agconnect-services.json
